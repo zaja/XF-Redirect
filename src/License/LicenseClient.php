@@ -20,8 +20,14 @@ use GuzzleHttp\Client;
  * just reads the setting. A stale cache (or a changed host) triggers one fresh
  * check. See LicenseCheckCommand for the scheduled (cron) refresh.
  *
- * FAIL-OPEN: only an explicit licensed:false from the server ('inactive')
- * disables the extension. Unknown / unreachable stays active (+ admin notice),
+ * SIGNED: a definitive answer must carry a valid Ed25519 signature over
+ * (nonce + domain + product + licensed), verified with LICENSE_PUBLIC_KEY. This
+ * stops a MITM / fake endpoint forging licensed:true, and the domain binding
+ * stops replaying a genuine "true" onto another domain. An unsigned / invalid /
+ * unreachable response is NOT definitive → fail-open (below).
+ *
+ * FAIL-OPEN: only a VALID signed licensed:false ('inactive') disables the
+ * extension. Unknown / unreachable / unverifiable stays active (+ admin notice),
  * so OUR downtime never breaks the customer's forum. (Trade-off: a non-buyer who
  * firewalls our server stays on 'unverified' = active — acceptable, this is an
  * honest-customer gate, and the extension is only useful on the real domain.)
@@ -35,6 +41,13 @@ final class LicenseClient
     private const TTL_OK       = 86400; // 24h — re-check a definitive answer daily
     private const TTL_RETRY    = 3600;  // 1h  — retry sooner while still unverified
     private const HTTP_TIMEOUT = 4.0;   // hard cap so a check never hangs a request
+
+    /**
+     * Ed25519 public key (base64) of the license server. Produced by
+     * `php bin/license keygen` and pasted here before release. While empty, no
+     * response can be verified → the extension always fails open (active).
+     */
+    private const LICENSE_PUBLIC_KEY = 'DvPxdIBu7lkZLuVlXfCkhod6AsRfMQ9M9SJ0xb9mw8Y=';
 
     private ?bool $memo = null;
 
@@ -75,22 +88,32 @@ final class LicenseClient
     {
         $host     = $host ?? $this->siteHost();
         $previous = (string) ($this->get('license.status') ?: '');
+        $nonce    = bin2hex(random_bytes(16));
 
         try {
             $res = (new Client())->get($this->endpoint(), [
-                'query'       => ['domain' => $host, 'product' => self::PRODUCT],
+                'query'       => ['domain' => $host, 'product' => self::PRODUCT, 'nonce' => $nonce],
                 'timeout'     => self::HTTP_TIMEOUT,
                 'http_errors' => false,
             ]);
             $body = json_decode((string) $res->getBody(), true);
 
-            if ($res->getStatusCode() === 200 && is_array($body) && array_key_exists('licensed', $body)) {
+            // Definitive only if signed & verified, bound to our nonce + domain.
+            if ($res->getStatusCode() === 200
+                && is_array($body)
+                && array_key_exists('licensed', $body)
+                && ($body['nonce'] ?? null) === $nonce
+                && $this->verify(
+                    $this->signedMessage($nonce, $host, (bool) $body['licensed']),
+                    (string) ($body['signature'] ?? '')
+                )
+            ) {
                 $status = $body['licensed'] ? 'active' : 'inactive';
                 $this->store($status, $host);
 
                 return $status;
             }
-            throw new \RuntimeException('unexpected license response'); // reachable but bad payload -> treat as transient
+            throw new \RuntimeException('unsigned/unverifiable license response'); // not definitive -> fail-open
         } catch (\Throwable) {
             // FAIL-OPEN: ride the last known good; never hard-fail on our outage.
             $status = in_array($previous, ['active', 'inactive'], true) ? $previous : 'unverified';
@@ -106,13 +129,49 @@ final class LicenseClient
         return $this->get('license.endpoint') ?: self::ENDPOINT;
     }
 
-    /** The domain the license is bound to = this Flarum's own (canonical) host. */
+    /**
+     * The domain the license is bound to = this Flarum's own (canonical) host,
+     * normalized identically to the server (lowercase, no port, no leading www.)
+     * so the signed message matches on both sides.
+     */
     private function siteHost(): string
     {
         try {
-            return strtolower((string) $this->config->url()->getHost());
+            $host = strtolower((string) $this->config->url()->getHost());
+            $host = preg_replace('/:\d+$/', '', $host) ?? $host;
+            return preg_replace('/^www\./', '', $host) ?? $host;
         } catch (\Throwable) {
             return '';
+        }
+    }
+
+    /** Canonical message the server signed; must byte-match Signer::message(). */
+    private function signedMessage(string $nonce, string $domain, bool $licensed): string
+    {
+        return implode("\n", [
+            'xfredirect-license:v1',
+            $nonce,
+            $domain,
+            self::PRODUCT,
+            $licensed ? '1' : '0',
+        ]);
+    }
+
+    /** Verify an Ed25519 signature with the embedded public key. */
+    private function verify(string $message, string $signatureB64): bool
+    {
+        if (self::LICENSE_PUBLIC_KEY === '' || !function_exists('sodium_crypto_sign_verify_detached')) {
+            return false; // unconfigured / no libsodium -> not verifiable -> fail-open
+        }
+        $sig = base64_decode($signatureB64, true);
+        $pub = base64_decode(self::LICENSE_PUBLIC_KEY, true);
+        if ($sig === false || $pub === false || strlen($pub) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            return false;
+        }
+        try {
+            return sodium_crypto_sign_verify_detached($sig, $message, $pub);
+        } catch (\Throwable) {
+            return false;
         }
     }
 

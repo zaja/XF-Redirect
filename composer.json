@@ -3,7 +3,7 @@
     "description": "Permanent 301 redirects from old XenForo/vBulletin URLs to migrated Flarum content (SEO/link preservation).",
     "type": "flarum-extension",
     "keywords": ["flarum", "redirect", "xenforo", "migration", "seo"],
-    "license": "MIT",
+    "license": "proprietary",
     "require": {
         "flarum/core": "^2.0.0-rc.3"
     },

@@ -10,7 +10,6 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
-use Tallyst\XfRedirect\License\LicenseClient;
 
 /**
  * RedirectMiddleware — intercepts old XF/vB URLs and returns a permanent 301
@@ -23,16 +22,13 @@ class RedirectMiddleware implements MiddlewareInterface
     public function __construct(
         private UrlMatcher $matcher,
         private TargetResolver $resolver,
-        private MapRepository $map,
-        private LicenseClient $license
+        private MapRepository $map
     ) {
     }
 
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
-        // Domain license gate (cached; no network on the hot path). If this domain
-        // is not licensed, behave as if the extension does nothing — pass through.
-        if (!$this->license->isActive()) {
+        if (!in_array($request->getMethod(), ['GET', 'HEAD'], true)) {
             return $handler->handle($request);
         }
 
@@ -44,7 +40,7 @@ class RedirectMiddleware implements MiddlewareInterface
             return $handler->handle($request);
         }
 
-        $match = $this->matcher->match($uri->getPath(), $uri->getQuery());
+        $match = $this->matcher->match($uri->getPath(), $uri->getQuery(), $this->map->oldPaths());
 
         if ($match !== null) {
             $target = $this->resolver->resolve($match);

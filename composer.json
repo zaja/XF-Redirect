@@ -1,11 +1,11 @@
 {
     "name": "tallyst/xf-redirect",
-    "description": "Permanent 301 redirects from old XenForo/vBulletin URLs to migrated Flarum content (SEO/link preservation).",
+    "description": "Keeps old XenForo and vBulletin links working after a migration to Flarum. Part of Tallyst Migrator.",
     "type": "flarum-extension",
     "keywords": ["flarum", "redirect", "xenforo", "migration", "seo"],
-    "license": "proprietary",
+    "license": "MIT",
     "require": {
-        "flarum/core": "^2.0.0-rc.3"
+        "flarum/core": "^2.0"
     },
     "autoload": {
         "psr-4": {

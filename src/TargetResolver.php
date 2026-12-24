@@ -24,6 +24,9 @@ final class TargetResolver
         $base = $this->map->baseUrl();
 
         switch ($match['type']) {
+            case 'home':
+                return $this->to($base, '/');
+
             case 'thread':
                 if (!$this->map->discussionExists($match['id'])) {
                     return $this->gone($base);
@@ -42,7 +45,11 @@ final class TargetResolver
                 return $this->to($base, '/d/' . $loc['discussion_id'] . '/' . $loc['number']);
 
             case 'node':
-                $slug = $this->map->tagSlug($match['id']);
+                $id = $match['id'] ?? $this->map->nodeIdByName($match['name'] ?? '');
+                if ($id === null) {
+                    return ['status' => 0]; // unknown name: may not be an old link at all
+                }
+                $slug = $this->map->tagSlug($id);
                 if ($slug === null) {
                     return $this->gone($base);
                 }
@@ -65,8 +72,20 @@ final class TargetResolver
                 return $this->to($base, '/p/' . $slug);
 
             case 'attachment':
-                // fof/upload has no XF attach_id in the table; without an attach→url map -> gone.
-                return $this->gone($base);
+                $file = $this->map->attachment($match['id']);
+                if ($file === null) {
+                    return $this->gone($base);
+                }
+                // Attachment ids are sequential, so never reveal the file address of
+                // something a guest may not see. Send those to the post instead, where
+                // Flarum checks permissions. 302: visibility can change.
+                if (!$this->map->postIsPublic($file['post_id'])) {
+                    $loc = $this->map->postLocation($file['post_id']);
+                    return $loc === null
+                        ? $this->gone($base)
+                        : ['status' => 302, 'location' => $base . '/d/' . $loc['discussion_id'] . '/' . $loc['number']];
+                }
+                return $this->to($base, implode('/', array_map('rawurlencode', explode('/', $file['path']))));
         }
 
         return ['status' => 0];

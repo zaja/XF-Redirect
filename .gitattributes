@@ -8,3 +8,6 @@
 /js/package.json  export-ignore
 /js/package-lock.json export-ignore
 /js/webpack.config.js export-ignore
+/tests            export-ignore
+/build-js.sh      export-ignore
+*.sh text eol=lf
